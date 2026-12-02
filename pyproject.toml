@@ -7,7 +7,14 @@ name = "fava-agents"
 version = "0.1.0"
 description = "Local multi-agent CLI for any OpenAI-compatible endpoint"
 requires-python = ">=3.10"
-dependencies = ["openai-agents", "rich", "prompt_toolkit"]
+dependencies = [
+    "openai-agents",
+    "rich",
+    "prompt_toolkit",
+    # cryptography >= 49 ships no prebuilt wheel for Intel Macs, so pip tries to build it with Rust
+    # and fails on older toolchains. 48.x has wheels. (cryptography is a transitive dependency of mcp.)
+    "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 
 [project.scripts]
 fava = "fava.cli:main"

@@ -31,13 +31,16 @@ Built on the [`openai-agents`](https://github.com/openai/openai-agents-python) S
 ```bash
 git clone https://github.com/KHNQ/fva_agents.git
 cd fva_agents
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
+./install.sh                    # creates .venv, installs with prebuilt wheels, checks that fava runs
+source .venv/bin/activate
 fava --version
 ```
 
-> **Older Mac?** If the install fails while building `cryptography` (a Rust / `Cargo.lock` error), install a prebuilt wheel first and retry:
-> `pip install cryptography --only-binary=:all: && pip install -e .`
+`install.sh` finds a Python 3.10+, creates the venv, upgrades pip, prefers prebuilt wheels and retries with a wheel-only fallback if a build fails. Pass a path to put the venv elsewhere: `./install.sh ~/venvs/fava`.
+
+Prefer to do it by hand? `python3 -m venv .venv && source .venv/bin/activate && pip install -e .` works too.
+
+> **Intel Mac, and the install failed building `cryptography` (a Rust / `Cargo.lock` error)?** `cryptography` 49+ has no prebuilt wheel for Intel Macs, so pip tries to compile it. `pyproject.toml` already caps it at `<49` on that platform; if you still hit it (for example from an old checkout), run `pip install 'cryptography<49' --only-binary=:all:` and then `pip install -e .`, or update Rust with `rustup update`.
 
 ## 3. Connect a model
 
