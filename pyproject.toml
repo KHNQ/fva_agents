@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fava-agents"
+version = "0.1.0"
+description = "Local multi-agent CLI for any OpenAI-compatible endpoint"
+requires-python = ">=3.10"
+dependencies = ["openai-agents"]
+
+[project.scripts]
+fava = "fava.cli:main"
+
+[tool.setuptools]
+packages = ["fava"]
