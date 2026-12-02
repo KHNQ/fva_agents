@@ -1,0 +1,19 @@
+# virtualenv living in this directory
+bin/
+lib/
+include/
+share/
+pyvenv.cfg
+.Python
+
+# build / cache
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# local config may hold API keys
+.fava/
+config.json
+.env
