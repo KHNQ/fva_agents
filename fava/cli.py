@@ -18,15 +18,12 @@ import shlex
 import sys
 from pathlib import Path
 
+from . import __version__
 from . import config as cfg
+from . import ui
 from .team import DEFAULT_AGENTS, ENTRY, TOOLS, effective_agents
 
 ADMIN = {"endpoint", "agent", "model", "config", "demo"}
-BANNER = "fava: local multi-agent CLI. Type a task, or /help. Ctrl-D to exit."
-
-
-def _mask(key: str) -> str:
-    return key if key.startswith("$") or len(key) < 8 else key[:3] + "…" + key[-2:]
 
 
 def _admin_parser() -> argparse.ArgumentParser:
@@ -74,16 +71,7 @@ def _admin_parser() -> argparse.ArgumentParser:
 
 
 def _show(raw: dict) -> None:
-    print(f"config: {cfg.config_path()}{'' if cfg.config_path().exists() else '  (not created yet; showing defaults)'}")
-    print("endpoints:")
-    for n, e in raw["endpoints"].items():
-        print(f"  {n:<12} {e['base_url']}  api={e.get('api', 'chat')}  key={_mask(e.get('api_key', 'none'))}")
-    d = raw["default"]
-    print(f"agents and models:\n  {'default':<12} {d['endpoint']} / {d['model']}")
-    for r, a in effective_agents(raw).items():
-        s = raw.get("roles", {}).get(r)
-        where = f"{s['endpoint']} / {s['model']}" if s else "(default)"
-        print(f"  {r:<12} {where:<32} tools: {', '.join(a.tools)}")
+    ui.show_config(raw, effective_agents(raw), str(cfg.config_path()), cfg.config_path().exists())
 
 
 async def _list_models(raw: dict, name: str) -> None:
@@ -93,7 +81,7 @@ async def _list_models(raw: dict, name: str) -> None:
         for m in page.data:
             print(m.id)
     except Exception as e:
-        print(f"fava: could not list models on {name!r}: {type(e).__name__}: {e}", file=sys.stderr)
+        ui.error(f"could not list models on {name!r}: {type(e).__name__}: {e}")
     finally:
         await reg.aclose()
 
@@ -138,9 +126,9 @@ def admin(argv: list[str]) -> int:
                     raise ValueError("give a base URL or --preset")
                 raw["endpoints"][a.name] = {"base_url": url, "api_key": key, "api": a.api}
                 if key.startswith("$") and key[1:] not in os.environ:
-                    print(f"note: ${key[1:]} is not set in this shell; export it before running agents on {a.name!r}")
+                    ui.note(f"note: ${key[1:]} is not set in this shell; export it before running agents on {a.name!r}")
                 if a.preset in cfg.PRESET_NOTES:
-                    print(f"note: {cfg.PRESET_NOTES[a.preset]}")
+                    ui.note(f"note: {cfg.PRESET_NOTES[a.preset]}")
             else:  # rm
                 if a.name not in raw["endpoints"]:
                     raise ValueError(f"unknown endpoint {a.name!r}")
@@ -157,7 +145,9 @@ def admin(argv: list[str]) -> int:
                 if a.name not in army:
                     raise ValueError(f"unknown agent {a.name!r}; agents: {', '.join(army)}")
                 d = army[a.name]
-                print(f"{d.name}: {d.description}\ntools: {', '.join(d.tools)}\n\n{d.instructions}")
+                ui.out.print(f"[bold {ui.agent_color(d.name)}]{d.name}[/]  [dim]{d.description}[/]")
+                ui.out.print(f"[dim]tools:[/] {', '.join(d.tools)}\n")
+                ui.out.print(d.instructions, markup=False)
                 return 0
             agents_cfg = raw.setdefault("agents", {})
             if a.sub == "rm":
@@ -194,7 +184,7 @@ def admin(argv: list[str]) -> int:
                 if entry:
                     agents_cfg[a.name] = entry
                 effective_agents({**raw, "agents": agents_cfg})  # validate (names, tools, instructions)
-                print(f"agent {a.name!r} defined" if a.name not in army else f"agent {a.name!r} updated")
+                ui.note(f"agent {a.name!r} defined" if a.name not in army else f"agent {a.name!r} updated")
         elif a.cmd == "model":
             if a.sub == "list":
                 _show(raw)
@@ -220,19 +210,48 @@ def admin(argv: list[str]) -> int:
         _show(raw)
         return 0
     except (ValueError, KeyError) as e:
-        print(f"fava: {e}", file=sys.stderr)
+        ui.error(str(e))
         return 1
 
 
-HELP = """\
-Type a task and the agent team works on it (lead -> researcher/coder/reviewer, in a loop).
-  /endpoint add NAME URL [--key K|$ENV] [--api chat|responses]   /endpoint rm|list|models NAME
-  /endpoint add NAME --preset anthropic|gemini|openrouter|openai|ollama|lmstudio   (key from $ENV)
-  /agent define NAME -i "instructions" [-d "description"] [--tools a,b] [--endpoint E --model M]
-  /agent list|show NAME|rm NAME
-  /model set AGENT ENDPOINT MODEL   /model unset AGENT   /model list   (AGENT may be "default")
-  /config show|path     /clear  forget conversation     /yes  toggle auto-approve     /exit
-Changes are saved and take effect immediately."""
+def _completions(raw: dict) -> list[str]:
+    names = list(effective_agents(raw))
+    words = ["/help", "/clear", "/yes", "/exit", "/agent list", "/agent define ", "/endpoint list", "/endpoint add ",
+             "/endpoint models ", "/endpoint rm ", "/model list", "/model set default ", "/model unset ", "/config show", "/config path"]
+    for n in names:
+        words += [f"/agent show {n}", f"/agent rm {n}", f"/model set {n} "]
+    for p in sorted(cfg.PRESETS):
+        words.append(f"/endpoint add {p} --preset {p}")
+    return words
+
+
+def _make_prompt(raw: dict, team):
+    """prompt_toolkit session (history, slash-command completion, status toolbar), or None when not a terminal."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.completion import WordCompleter
+    from prompt_toolkit.history import FileHistory
+
+    hist = cfg.config_path().parent / "history"
+    try:
+        hist.parent.mkdir(parents=True, exist_ok=True)
+        history = FileHistory(str(hist))
+    except OSError:
+        history = None
+
+    def toolbar():
+        d = raw["default"]
+        approve = "auto-approve" if team.session.auto_yes else "asks first"
+        return f" {team.session.cwd.name}  ·  {len(team.army)} agents  ·  default {d['endpoint']}/{d['model']}  ·  {approve}  ·  /help"
+
+    return PromptSession(
+        history=history,
+        completer=WordCompleter(_completions(raw), sentence=True, ignore_case=True),
+        complete_while_typing=True,
+        bottom_toolbar=toolbar,
+        message=[("ansicyan bold", "❯ ")],
+    )
 
 
 async def repl(yes: bool, max_turns: int, quiet: bool) -> int:
@@ -244,18 +263,22 @@ async def repl(yes: bool, max_turns: int, quiet: bool) -> int:
     try:
         team = make()
     except (ValueError, KeyError) as e:
-        print(f"fava: {e}", file=sys.stderr)
+        ui.error(str(e))
         return 1
-    print(BANNER, file=sys.stderr)
+    raw = cfg.load_raw()
+    ui.banner(str(team.session.cwd), f"{raw['default']['endpoint']} / {raw['default']['model']}", list(team.army), yes)
+    prompt = _make_prompt(raw, team)
     try:
         while True:
             try:
-                line = (await asyncio.to_thread(input, "fava> ")).strip()
+                if prompt:
+                    line = (await prompt.prompt_async()).strip()
+                else:
+                    line = (await asyncio.to_thread(input, "❯ ")).strip()
             except EOFError:
-                print()
+                ui.err.print()
                 return 0
             except KeyboardInterrupt:
-                print()
                 continue
             if not line:
                 continue
@@ -264,38 +287,40 @@ async def repl(yes: bool, max_turns: int, quiet: bool) -> int:
                 if cmd in ("exit", "quit"):
                     return 0
                 if cmd == "help":
-                    print(HELP)
+                    ui.help_text()
                 elif cmd == "clear":
                     team.clear()
-                    print("conversation cleared")
+                    ui.note("conversation cleared")
                 elif cmd == "yes":
                     team.session.auto_yes = not team.session.auto_yes
-                    print(f"auto-approve {'on' if team.session.auto_yes else 'off'}")
+                    ui.note(f"auto-approve {'on' if team.session.auto_yes else 'off'}")
                 elif cmd in ADMIN - {"demo"}:
                     try:
                         argv = [cmd, *shlex.split(rest[0] if rest else "")]
                     except ValueError as e:
-                        print(f"fava: {e}")
+                        ui.error(str(e))
                         continue
                     if admin(argv) == 0 and cmd != "config":
                         try:
                             new = make()
                         except (ValueError, KeyError) as e:
-                            print(f"fava: {e}\n(keeping the previous setup)", file=sys.stderr)
+                            ui.error(f"{e} (keeping the previous setup)")
                             continue
                         new.history, new.session.auto_yes = team.history, team.session.auto_yes
                         await team.aclose()
                         team = new
+                        raw = cfg.load_raw()
+                        prompt = _make_prompt(raw, team)
                 else:
-                    print(f"unknown command /{cmd}; try /help")
+                    ui.error(f"unknown command /{cmd}; try /help")
                 continue
             try:
                 answer = await team.ask(line)
             except KeyboardInterrupt:
-                print("\n(interrupted)", file=sys.stderr)
+                ui.note("(interrupted)")
                 continue
             if answer is not None:
-                print(f"\n{answer}\n")
+                ui.answer(answer, team.elapsed)
     finally:
         await team.aclose()
 
@@ -306,7 +331,7 @@ async def one_shot(prompt: str, yes: bool, max_turns: int, quiet: bool) -> int:
     try:
         team = Team.from_config(yes=yes, max_turns=max_turns, verbose=not quiet)
     except (ValueError, KeyError) as e:
-        print(f"fava: {e}", file=sys.stderr)
+        ui.error(str(e))
         return 1
     try:
         answer = await team.ask(prompt)
@@ -314,7 +339,7 @@ async def one_shot(prompt: str, yes: bool, max_turns: int, quiet: bool) -> int:
         await team.aclose()
     if answer is None:
         return 1
-    print(answer)
+    ui.answer(answer, None if quiet else team.elapsed)
     return 0
 
 
@@ -326,6 +351,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("prompt", nargs="*", help="task to run; omit for an interactive session")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve file writes and shell commands")
     p.add_argument("--max-turns", type=int, default=30, help="max model turns per task (default 30)")
+    p.add_argument("--version", action="version", version=f"fava {__version__}")
     p.add_argument("-q", "--quiet", action="store_true", help="hide agent activity; print only the answer")
     a = p.parse_args(argv)
     prompt = " ".join(a.prompt)

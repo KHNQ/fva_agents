@@ -7,7 +7,7 @@ name = "fava-agents"
 version = "0.1.0"
 description = "Local multi-agent CLI for any OpenAI-compatible endpoint"
 requires-python = ">=3.10"
-dependencies = ["openai-agents"]
+dependencies = ["openai-agents", "rich", "prompt_toolkit"]
 
 [project.scripts]
 fava = "fava.cli:main"

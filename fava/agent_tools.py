@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import urllib.request
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -35,6 +36,7 @@ class Session:
     leaf_factory: Callable[[str], Agent] | None = None
     hooks: RunHooks | None = None
     leaf_max_turns: int = 15
+    pause: Callable[[], Any] = nullcontext  # hides the spinner while the user is asked something
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def approve(self, what: str) -> bool:
@@ -43,7 +45,8 @@ class Session:
         if not self.interactive:
             return False
         async with self._lock:  # parallel agents must not interleave prompts
-            answer = await asyncio.to_thread(input, f"\n? Allow {what}  [y/N] ")
+            with self.pause():
+                answer = await asyncio.to_thread(input, f"\n? Allow {what}  [y/N] ")
         return answer.strip().lower() in ("y", "yes")
 
     def path(self, p: str) -> Path:
